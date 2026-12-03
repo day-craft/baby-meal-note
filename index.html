@@ -166,6 +166,17 @@ button{font-family:inherit}
 .mg-bar span{flex:1}
 .mg-bar.idle{opacity:.85}
 .mg-bar .mini[disabled]{opacity:.45}
+.paste-box{margin:0 0 12px;padding:10px 12px;border-radius:14px;background:#FFF7EC;border:1px solid #F3DFC6}
+.paste-box>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:800;color:#8A4F38}
+.paste-box>summary::-webkit-details-marker{display:none}
+.paste-box[open] .chev{transform:rotate(180deg)}
+.paste-box .chev{color:#B39580;transition:transform .2s}
+.paste-box textarea{width:100%;box-sizing:border-box;font-family:inherit;font-size:16px;padding:9px 10px;border:1px solid #EAD9C8;border-radius:10px;background:#fff;resize:vertical}
+.paste-btns{display:flex;justify-content:flex-end;gap:6px;margin-top:6px}
+.paste-res{margin:8px 0 0;font-size:12.5px;font-weight:700;color:#5E8A64;line-height:1.5}
+.paste-res span{color:#B0664A}
+.field input.filled{animation:fillflash 1.4s ease}
+@keyframes fillflash{0%,40%{background:#FFF0D9;border-color:#E9B47A}100%{background:#fff}}
 .slot-menu{margin:0 0 10px;font-size:12.5px;color:#7A6A5C;background:#FDF4EC;border-radius:10px;padding:7px 10px}
 .slot-menu b{color:#3F3A33}
 .hs-row{display:flex;align-items:center;gap:9px;padding:8px 0}
@@ -673,7 +684,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.11.28';
+var APP_VERSION='2026.12.03';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3878,6 +3889,79 @@ function askAddIngredients(list, e){
   });
 }
 
+/* ═════════ 포장지 글자 → 재고 칸 채우기 ═════════
+   아이폰 '라이브 텍스트'(사진 속 글자 복사)나 안드로이드 구글 렌즈로 복사한 글을 붙여 넣으면
+   이름·브랜드·용량·팩 수·소비기한을 찾아 채워요. 서버 없이 이 폰 안에서만 처리해요. */
+var KNOWN_BRANDS=['루솔','베베쿡','짱죽','산골이유식','엘빈즈','팜투베이비','아이꼬야','맘마밀','에브리데이','오아이','베베당','부모애','순수본','잇츠베베','해피밀','본죽','그로잉'];
+function packBrandList(){
+  var out=[];
+  function add(n){ n=String(n||'').trim(); if(n&&out.indexOf(n)<0) out.push(n); }
+  (state.brands||[]).forEach(function(b){ add(b.name); });
+  (state.stock||[]).forEach(function(x){ add(x.brand); });
+  KNOWN_BRANDS.forEach(add);
+  return out.sort(function(a,b){ return b.length-a.length; });   /* 긴 이름부터 (산골이유식 > 산골) */
+}
+function parsePackDate(y,m,d){
+  y=Number(y); m=Number(m); d=Number(d);
+  if(y<100) y+=2000;
+  if(!(y>=2020&&y<=2099&&m>=1&&m<=12&&d>=1&&d<=31)) return '';
+  var iso=y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+  return isDate(iso)?iso:'';
+}
+function parsePackText(raw){
+  var text=String(raw||'').replace(/[０-９]/g,function(c){ return String.fromCharCode(c.charCodeAt(0)-0xFEE0); })
+    .replace(/[．。]/g,'.').replace(/\r/g,'');
+  var flat=text.replace(/\s+/g,' ');
+  var out={};
+  /* 브랜드 */
+  var low=flat.toLowerCase();
+  packBrandList().some(function(b){ if(low.indexOf(b.toLowerCase())>=0){ out.brand=b; return true; } return false; });
+  /* 용량: '내용량 140g' 우선, 없으면 30~500g 중 처음 나온 것 (kcal은 빼요) */
+  var sizeM=flat.match(/(?:내용량|중량|용량|순중량)[^0-9]{0,6}(\d{2,3})(?:\.\d+)?\s*(?:g|그램)(?![a-z])/i);
+  if(!sizeM){
+    var re=/(\d{2,3})(?:\.\d+)?\s*(?:g|그램)(?!\s*\/)(?![a-z])/ig, mm;
+    while((mm=re.exec(flat))){ var v=Number(mm[1]); if(v>=30&&v<=500){ sizeM=mm; break; } }
+  }
+  if(sizeM) out.size=Number(sizeM[1]);
+  /* 팩 수: '3팩', '2개입', 'x 4' */
+  var qtyM=flat.match(/(\d{1,2})\s*(?:팩|개입|봉|ea|EA)(?![가-힣]*\s*(?:개월|일))/)||flat.match(/[x×]\s*(\d{1,2})(?!\d)/i);
+  if(qtyM){ var q=Number(qtyM[1]); if(q>=1&&q<=30) out.qty=q; }
+  /* 날짜들: 소비기한·유통기한·까지 근처를 우선 */
+  var dates=[], dre=/(20\d{2}|\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})\s*일?/g, dm;
+  while((dm=dre.exec(flat))){
+    var iso=parsePackDate(dm[1],dm[2],dm[3]);
+    if(!iso) continue;
+    var before=flat.slice(Math.max(0,dm.index-14),dm.index), after=flat.slice(dm.index+dm[0].length, dm.index+dm[0].length+6);
+    var score=(/소비\s*기한|유통\s*기한|EXP|exp|까지/.test(before)||/까지/.test(after))?2:((/제조|생산|MFD|mfd/.test(before))?-1:0);
+    dates.push({iso:iso, score:score});
+  }
+  if(dates.length){
+    dates.sort(function(a,b){ return (b.score-a.score)||cmpStr(b.iso,a.iso); });
+    if(dates[0].score>=0) out.expiry=dates[0].iso;
+  }
+  /* 이름: '미음·죽·퓨레…'가 들어간 줄 */
+  var lines=text.split(/\n+/).map(function(l){ return l.replace(/\s+/g,' ').trim(); }).filter(Boolean);
+  var nameLine='';
+  lines.forEach(function(l){
+    if(nameLine) return;
+    if(!/(미음|죽|퓨레|퓌레|이유식|진밥|무른밥|큐브)/.test(l)||l.length>30||/(보관|섭취|주의|원재료|제조|소비기한|유통기한|개월|단계)/.test(l)) return;
+    /* 브랜드·단계 말만 있는 줄(예: '짱죽', '이유식 초기')은 건너뛰어요 */
+    var rest=l.replace(out.brand||'\u0000','').replace(/이유식|초기|중기|후기|완료기|[0-9]+\s*(?:g|팩|개입)|[x×]/gi,'').replace(/[^가-힣]/g,'');
+    if(rest.replace(/미음|죽/g,'').length>=2) nameLine=l;
+  });
+  if(nameLine){
+    var nm=nameLine.replace(/\(.*?\)|\[.*?\]/g,'').replace(/\d{2,3}\s*g/ig,'').replace(/[x×]?\s*\d{1,2}\s*(?:팩|개입|봉|ea)/ig,'').replace(/\s+/g,' ').trim();
+    if(out.brand&&nm.indexOf(out.brand)<0) nm=out.brand+' '+nm;
+    out.name=nm.slice(0,40);
+  }
+  /* 재료 힌트: 도감에 있는 재료 이름 */
+  out.ings=(state.ingredients||[]).map(function(g){ return g.name; }).filter(function(n){ return n&&flat.indexOf(n)>=0; });
+  if(!out.name&&out.ings.length){
+    out.name=(out.brand?out.brand+' ':'')+out.ings.slice(0,3).join('')+(/미음/.test(flat)?'미음':(/죽/.test(flat)?'죽':''));
+    out.nameGuessed=true;
+  }
+  return out;
+}
 function openStockSheet(id,copyId){
   var s=id?findStock(id):null;
   /* copyId: 다 먹은 팩을 본떠 새 품목 추가 (이름·브랜드·용량·기한·메모만 복사, 상태는 도착 예정) */
@@ -3885,6 +3969,12 @@ function openStockSheet(id,copyId){
   var v=s||tpl;
   var body='<form id="stockForm" novalidate>'+
     (tpl?'<p class="sheet-note">"'+esc(tpl.name)+'"을(를) 그대로 복사했어요. 팩 수와 도착 예정일만 확인해 주세요.</p>':'')+
+    (s?'':'<details class="paste-box" id="pasteBox"'+(tpl?'':' open')+'><summary>📋 포장지 글자로 채우기<span class="chev">▾</span></summary>'+
+      '<p class="sheet-note" style="margin:6px 0 8px">아이폰: 포장지 사진을 열고 글자를 길게 눌러 <b>전체 선택 → 복사</b>한 뒤 아래에 붙여 넣어요. 안드로이드는 구글 렌즈로 글자를 복사하면 돼요.</p>'+
+      '<textarea id="fPaste" rows="3" placeholder="여기에 붙여 넣기 (예: 루솔 한우미음 내용량 140g 소비기한 2026.12.10)"></textarea>'+
+      '<div class="paste-btns"><button type="button" class="mini" id="pasteClip">📋 붙여넣기</button><button type="button" class="mini mini-primary" id="pasteFill">채우기</button></div>'+
+      '<p class="paste-res hidden" id="pasteRes"></p>'+
+    '</details>')+
     '<label class="field">품목 이름<input id="fName" type="text" value="'+esc(v?v.name:'')+'" placeholder="예: 루솔 한우미음"></label>'+
     '<div class="field-row">'+
       '<label class="field">브랜드<input id="fBrand" type="text" value="'+esc(v?v.brand:'')+'" placeholder="예: 루솔"></label>'+
@@ -3911,6 +4001,35 @@ function openStockSheet(id,copyId){
     (s?'<button type="button" class="btn btn-danger btn-block" style="margin-top:8px" data-act="stock-del" data-id="'+s.id+'">이 품목 삭제</button>':'')+
   '</form>';
   openSheet({title:s?'재고 품목 수정':(tpl?'같은 팩 다시 추가':'새 재고 품목'), body:body, onMount:function(root){
+    var pf=root.querySelector('#pasteFill');
+    function fillFromPaste(){
+      var txt=(root.querySelector('#fPaste').value||'').trim(), res=root.querySelector('#pasteRes');
+      if(!txt){ toast('포장지 글자를 먼저 붙여 넣어 주세요'); return; }
+      var r=parsePackText(txt), got=[], miss=[];
+      function setField(sel,val,label){
+        var el=root.querySelector(sel); if(!el) return;
+        el.value=val; el.classList.remove('filled'); void el.offsetWidth; el.classList.add('filled');
+        got.push(label);
+      }
+      if(r.name) setField('#fName',r.name,'이름'+(r.nameGuessed?'(재료로 추정)':'')); else miss.push('이름');
+      if(r.brand) setField('#fBrand',r.brand,'브랜드'); else miss.push('브랜드');
+      if(r.size) setField('#fSize',r.size,r.size+'g'); else miss.push('용량');
+      if(r.qty) setField('#fQty',r.qty,r.qty+'팩');
+      if(r.expiry) setField('#fExpiry',r.expiry,'소비기한 '+mdShort(r.expiry)); else miss.push('소비기한');
+      res.classList.remove('hidden');
+      res.innerHTML=(got.length?'✓ 채웠어요: '+esc(got.join(' · ')):'찾은 정보가 없어요.')+(miss.length?'<br><span>못 찾은 것: '+esc(miss.join(' · '))+' — 직접 적어 주세요</span>':'');
+    }
+    if(pf) pf.addEventListener('click', fillFromPaste);
+    var pc=root.querySelector('#pasteClip');
+    if(pc) pc.addEventListener('click', function(){
+      if(!navigator.clipboard||!navigator.clipboard.readText){ toast('이 브라우저는 붙여넣기 버튼을 못 써요 · 칸을 길게 눌러 붙여 넣어 주세요'); return; }
+      navigator.clipboard.readText().then(function(t){
+        if(!t){ toast('복사한 글자가 없어요'); return; }
+        root.querySelector('#fPaste').value=t; fillFromPaste();
+      }).catch(function(){ toast('붙여넣기를 못 했어요 · 칸을 길게 눌러 붙여 넣어 주세요'); });
+    });
+    var fp=root.querySelector('#fPaste');
+    if(fp) fp.addEventListener('paste', function(){ setTimeout(fillFromPaste,30); });   /* 붙여 넣으면 바로 채우기 */
     root.querySelector('#stockForm').addEventListener('submit', function(ev){
       ev.preventDefault();
       var name=(root.querySelector('#fName').value||'').trim();
