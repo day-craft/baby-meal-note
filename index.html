@@ -684,7 +684,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.04';
+var APP_VERSION='2026.12.04-2';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -2293,7 +2293,7 @@ function entryCores(e){
   var out=[];
   entryStockFor(e).packs.forEach(function(x){
     var c=coreName(x.name,x.brand);
-    if(c&&!out.some(function(o){ return o.core===c; })) out.push({core:c, name:x.name, size:x.size||0});
+    if(c&&!out.some(function(o){ return o.core===c; })) out.push({core:c, name:x.name, size:x.size||0, brand:x.brand||''});
   });
   return out;
 }
@@ -2337,7 +2337,8 @@ function ingBalance(entries){
       entrySlotsOn(e,d).forEach(function(k){
         if(done.indexOf(k)>=0) return;
         cores.forEach(function(o){
-          var g=groupOf(o.core,e.brand), per=slotShare(e,o.core,d,k,cores);
+          var g=groupOf(o.core,o.brand||e.brand), per=   /* 팩마다 자기 브랜드로 (루솔 메뉴 + 다른 브랜드 한우토핑) */
+            slotShare(e,o.core,d,k,cores);
           if(g.entryIds.indexOf(e.id)<0) g.entryIds.push(e.id);
           if(!(per>0)) g.unknown=true;
           g.need+=(per||0);
