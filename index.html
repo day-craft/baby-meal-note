@@ -684,7 +684,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.03';
+var APP_VERSION='2026.12.04';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3913,9 +3913,13 @@ function parsePackText(raw){
     .replace(/[．。]/g,'.').replace(/\r/g,'');
   var flat=text.replace(/\s+/g,' ');
   var out={};
-  /* 브랜드 */
+  /* 브랜드 (영문 로고도: BEBECOOK → 베베쿡) */
   var low=flat.toLowerCase();
   packBrandList().some(function(b){ if(low.indexOf(b.toLowerCase())>=0){ out.brand=b; return true; } return false; });
+  if(!out.brand){
+    var EN={bebecook:'베베쿡', rusol:'루솔', 'zzang':'짱죽', elvinz:'엘빈즈', ivenet:'아이꼬야'};
+    Object.keys(EN).some(function(k){ if(low.replace(/\s+/g,'').indexOf(k)>=0){ out.brand=EN[k]; return true; } return false; });
+  }
   /* 용량: '내용량 140g' 우선, 없으면 30~500g 중 처음 나온 것 (kcal은 빼요) */
   var sizeM=flat.match(/(?:내용량|중량|용량|순중량)[^0-9]{0,6}(\d{2,3})(?:\.\d+)?\s*(?:g|그램)(?![a-z])/i);
   if(!sizeM){
@@ -3931,8 +3935,15 @@ function parsePackText(raw){
   while((dm=dre.exec(flat))){
     var iso=parsePackDate(dm[1],dm[2],dm[3]);
     if(!iso) continue;
-    var before=flat.slice(Math.max(0,dm.index-14),dm.index), after=flat.slice(dm.index+dm[0].length, dm.index+dm[0].length+6);
-    var score=(/소비\s*기한|유통\s*기한|EXP|exp|까지/.test(before)||/까지/.test(after))?2:((/제조|생산|MFD|mfd/.test(before))?-1:0);
+    var before=flat.slice(Math.max(0,dm.index-14),dm.index), after=flat.slice(dm.index+dm[0].length, dm.index+dm[0].length+16);
+    /* 날짜 뒤에 붙는 말이 가장 확실해요: '… 24:00 까지' = 소비기한, '… 10:47:00 제조' = 제조일 */
+    var afterNear=after.replace(/^\s*\d{1,2}:\d{2}(?::\d{2})?/,'').slice(0,8);
+    var score;
+    if(/^\s*(까지|이내)/.test(afterNear)) score=3;
+    else if(/^\s*(제조|생산)/.test(afterNear)) score=-1;
+    else if(/소비\s*기한|유통\s*기한|EXP|exp|까지/.test(before)) score=2;
+    else if(/제조|생산|MFD|mfd/.test(before)) score=-1;
+    else score=0;
     dates.push({iso:iso, score:score});
   }
   if(dates.length){
@@ -3942,6 +3953,9 @@ function parsePackText(raw){
   /* 이름: '미음·죽·퓨레…'가 들어간 줄 */
   var lines=text.split(/\n+/).map(function(l){ return l.replace(/\s+/g,' ').trim(); }).filter(Boolean);
   var nameLine='';
+  /* '제품명:' 표시가 있으면 그 뒤부터 다음 항목(내용량·식품유형…) 앞까지가 이름이에요 (한 줄로 붙여넣어도 OK) */
+  var pm=flat.match(/(?:제품명|상품명|품명)\s*[:：]\s*([^\n]+?)(?=\s*(?:내용량|중량|식품\s*유형|품목|원재료|소비기한|유통기한|보관|$))/);
+  if(pm&&pm[1].replace(/[^가-힣]/g,'').length>=2) nameLine=pm[1].slice(0,30);
   lines.forEach(function(l){
     if(nameLine) return;
     if(!/(미음|죽|퓨레|퓌레|이유식|진밥|무른밥|큐브)/.test(l)||l.length>30||/(보관|섭취|주의|원재료|제조|소비기한|유통기한|개월|단계)/.test(l)) return;
@@ -3950,7 +3964,7 @@ function parsePackText(raw){
     if(rest.replace(/미음|죽/g,'').length>=2) nameLine=l;
   });
   if(nameLine){
-    var nm=nameLine.replace(/\(.*?\)|\[.*?\]/g,'').replace(/\d{2,3}\s*g/ig,'').replace(/[x×]?\s*\d{1,2}\s*(?:팩|개입|봉|ea)/ig,'').replace(/\s+/g,' ').trim();
+    var nm=nameLine.replace(/^\s*(제품명|상품명|품명)\s*[:：]?\s*/,'').replace(/\(.*?\)|\[.*?\]/g,'').replace(/\d{2,3}\s*g/ig,'').replace(/[x×]?\s*\d{1,2}\s*(?:팩|개입|봉|ea)/ig,'').replace(/\s+/g,' ').trim();
     if(out.brand&&nm.indexOf(out.brand)<0) nm=out.brand+' '+nm;
     out.name=nm.slice(0,40);
   }
