@@ -3965,13 +3965,15 @@ function parsePackText(raw){
   });
   if(nameLine){
     var nm=nameLine.replace(/^\s*(제품명|상품명|품명)\s*[:：]?\s*/,'').replace(/\(.*?\)|\[.*?\]/g,'').replace(/\d{2,3}\s*g/ig,'').replace(/[x×]?\s*\d{1,2}\s*(?:팩|개입|봉|ea)/ig,'').replace(/\s+/g,' ').trim();
-    if(out.brand&&nm.indexOf(out.brand)<0) nm=out.brand+' '+nm;
-    out.name=nm.slice(0,40);
+    /* 품목 이름에는 브랜드를 넣지 않아요 (브랜드 칸이 따로 있으니까요) */
+    if(out.brand) nm=nm.split(out.brand).join(' ');
+    nm=nm.replace(/bebecook|rusol|elvinz/ig,' ').replace(/\s+/g,' ').trim();
+    if(nm) out.name=nm.slice(0,40);
   }
   /* 재료 힌트: 도감에 있는 재료 이름 */
   out.ings=(state.ingredients||[]).map(function(g){ return g.name; }).filter(function(n){ return n&&flat.indexOf(n)>=0; });
   if(!out.name&&out.ings.length){
-    out.name=(out.brand?out.brand+' ':'')+out.ings.slice(0,3).join('')+(/미음/.test(flat)?'미음':(/죽/.test(flat)?'죽':''));
+    out.name=out.ings.slice(0,3).join('')+(/미음/.test(flat)?'미음':(/죽/.test(flat)?'죽':''));
     out.nameGuessed=true;
   }
   return out;
