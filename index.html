@@ -166,6 +166,12 @@ button{font-family:inherit}
 .mg-bar span{flex:1}
 .mg-bar.idle{opacity:.85}
 .mg-bar .mini[disabled]{opacity:.45}
+.pg-rows{margin-top:8px}
+.pg-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px dashed #F0E2D6;flex-wrap:wrap}
+.pg-size{font-weight:800;font-size:14px;min-width:42px;color:#5E5248}
+.pg-sub{font-size:12px;color:#877B6F;font-weight:700}
+.pg-btns{margin-left:auto;display:flex;gap:6px}
+.pg-btns .mini{margin:0}
 #zMode button{font-size:13px;min-height:38px}
 .radio-row{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:0 0 8px;border:1px solid #F0E2D6;border-radius:14px;background:#FFFCF8;font-size:14px;font-weight:600}
 .radio-row input{width:18px;height:18px;accent-color:#E8735A;margin:0}
@@ -687,7 +693,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.08-2';
+var APP_VERSION='2026.12.08-3';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -1511,6 +1517,31 @@ function linkLikePack(x,dest){
   });
   if(ch) rebuildRuns();
 }
+/* 같은 날 얼린 같은 소분(이름·브랜드·g)은 한 줄로 합쳐요: 25g 소분 5개 + 5개 → 10개 */
+function mergeSamePortions(){
+  var keep={}, drop={}, ch=false;
+  state.stock.forEach(function(x){
+    if(!(isFrozen(x)&&x.portion)) return;
+    var k=[x.name,x.brand||'',x.size,x.frozenOn||''].join('|');
+    var f=keep[k];
+    if(!f){ keep[k]=x; return; }
+    f.qty+=x.qty; if(x.discarded) f.discarded=(f.discarded||0)+x.discarded;
+    drop[x.id]=f.id; ch=true;
+  });
+  if(!ch) return false;
+  state.stock=state.stock.filter(function(x){ return !drop[x.id]; });
+  Object.keys(state.meals||{}).forEach(function(d){
+    ['am','pm'].forEach(function(k){
+      var m=state.meals[d]&&state.meals[d][k];
+      if(!m||!Array.isArray(m.packIds)) return;
+      var out=[];
+      m.packIds.forEach(function(id){ var n=drop[id]||id; if(out.indexOf(n)<0) out.push(n); });
+      m.packIds=out;
+    });
+  });
+  rebuildRuns();
+  return true;
+}
 /* 개봉하려는 팩이 냉동실 팩이면 한 팩을 냉장으로 꺼내서 그 팩을 열어요 */
 function thawForOpen(x){ return isFrozen(x)?(movePack(x,false)||x):x; }
 function entryPackPicks(e,forDone){
@@ -2273,6 +2304,47 @@ function listHTML(){
 }
 
 /* 이 재고 팩을 쓰는 식단들 (🔗 11/22~24 한우감자) */
+/* 냉동실: 같은 재료(이름·브랜드)의 소분은 한 카드로 묶어 총 용량 + 용량별 줄로 보여요 */
+function frozenCardsHTML(list){
+  var t=todayISO(), groups=[], byKey={}, out='';
+  list.forEach(function(x){
+    if(!x.portion){ groups.push({single:x}); return; }
+    var k=x.name+'|'+(x.brand||'');
+    if(!byKey[k]){ byKey[k]={items:[]}; groups.push(byKey[k]); }
+    byKey[k].items.push(x);
+  });
+  groups.forEach(function(g){
+    if(g.single){ out+=itemHTML(g.single); return; }
+    var it=g.items.slice().sort(function(a,b){ return (a.size-b.size)||cmpStr(a.frozenOn||'',b.frozenOn||''); });
+    var total=0, cnt=0, first='', dates={};
+    it.forEach(function(x){ total+=x.size*x.qty; cnt+=x.qty; if(x.frozenOn){ dates[x.frozenOn]=1; if(!first||x.frozenOn<first) first=x.frozenOn; } });
+    var manyDates=Object.keys(dates).length>1;
+    var x0=it[0];
+    var rows=it.map(function(x){
+      return '<div class="pg-row">'+
+        '<span class="pg-size">'+x.size+'g</span>'+
+        '<div class="stepper">'+
+          '<button data-act="stock-dec" data-id="'+x.id+'"'+(x.qty<=0?' disabled':'')+' aria-label="한 개 줄이기">−</button>'+
+          '<span class="qty">'+x.qty+'</span>'+
+          '<button data-act="stock-inc" data-id="'+x.id+'" aria-label="한 개 늘리기">+</button>'+
+        '</div>'+
+        '<span class="pg-sub">= '+(x.size*x.qty)+'g'+(manyDates&&x.frozenOn?' · '+mdShort(x.frozenOn):'')+'</span>'+
+        '<span class="pg-btns">'+
+          '<button class="mini mini-primary" data-act="stock-thaw" data-id="'+x.id+'">해동</button>'+
+          '<button class="mini" data-act="stock-discard" data-id="'+x.id+'">버리기</button>'+
+        '</span>'+
+      '</div>';
+    }).join('');
+    out+='<div class="item">'+
+      '<div class="item-name">'+esc(x0.name)+'<span class="tag">🧊 소분 '+cnt+'개 · 총 '+total+'g</span></div>'+
+      '<div class="item-sub">'+(x0.brand?esc(x0.brand)+' · ':'')+(first?mdShort(first)+(manyDates?'부터':'')+' 냉동 · '+(diffDays(first,t)+1)+'일째':'소분 냉동')+'</div>'+
+      stockLinkBadges(x0)+
+      '<div class="pg-rows">'+rows+'</div>'+
+      '<div class="item-tools"><button class="mini" data-act="stock-edit" data-id="'+x0.id+'">수정</button></div>'+
+    '</div>';
+  });
+  return out;
+}
 function stockLinkBadges(s){
   var out=[];
   state.entries.forEach(function(e){
@@ -2665,7 +2737,7 @@ function renderStock(){
   }
   var fzPacks=sumQty(frozen.filter(function(x){ return !x.portion; })), fzPor=sumQty(frozen.filter(function(x){ return x.portion; }));
   html+='<div class="sec-head"><span class="sec-title">보유 · 냉동실 🧊</span><span class="sec-sub">'+[fzPacks?fzPacks+'팩':'',fzPor?'소분 '+fzPor+'개':''].filter(Boolean).join(' · ')+'</span></div>';
-  html+=frozen.length?frozen.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px;line-height:1.5">냉동실 팩이 없어요.<br>새 품목을 <b>냉동실에 있음</b>으로 추가하거나, 냉장 팩에서 <b>🧊 냉동실로</b>를 눌러요.</div>';
+  html+=frozen.length?frozenCardsHTML(frozen):'<div class="card" style="color:#797465;font-size:12.5px;line-height:1.5">냉동실 팩이 없어요.<br>새 품목을 <b>냉동실에 있음</b>으로 추가하거나, 냉장 팩에서 <b>🧊 냉동실로</b>를 눌러요.</div>';
   html+='<div class="sec-head"><span class="sec-title">도착 예정</span><span class="sec-sub">'+sumQty(expected)+'팩</span></div>';
   html+=expected.length?expected.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px">도착 예정인 팩이 없어요.</div>';
   html+='<button class="btn btn-ghost btn-block" style="margin-top:6px" data-act="stock-new">＋ 품목 추가</button>';
@@ -4648,6 +4720,7 @@ function openFreezeSheet(id){
              shelfLife:1, expiryDate:'', note:'', place:'freezer', portion:true, frozenOn:t};
       state.stock.push(z);
       linkLikePack(s,z);
+      mergeSamePortions();
       save(); closeSheet(); render(); toast('🧊 '+g+'g × '+n+'개를 냉동실에 넣었어요');
     });
   }});
@@ -5764,6 +5837,7 @@ window.addEventListener('scroll', function(){
 },{passive:true});
 syncStuck();
 
+if(mergeSamePortions()) save();   /* 예전에 따로 생긴 같은 소분 줄 합치기 */
 render();
 initCloud();
 if(bootCorrupt) toast('저장 데이터가 깨져 있어 원문을 따로 보관했어요. 설정에서 백업을 확인해 주세요');
