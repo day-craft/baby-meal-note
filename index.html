@@ -687,7 +687,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.08';
+var APP_VERSION='2026.12.08-2';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3571,6 +3571,34 @@ function openPlanSheet(opts){
     function chosenPacks(){
       return Array.prototype.map.call(root.querySelectorAll('#packPick input:checked'),function(x){ return x.getAttribute('data-pack'); });
     }
+    /* 연결 팩을 고르면 비어 있는(또는 자동으로 채웠던) 메뉴·브랜드·달력 이름을 채워요. 직접 적은 건 건드리지 않아요 */
+    var autoVals={menu:'',brand:''};
+    function packAutoFill(){
+      var packs=chosenPacks().map(findStock).filter(Boolean);
+      var menu='', brand='';
+      if(packs.length===1){
+        var p0=packs[0], nm=String(p0.name||'').trim();
+        if(p0.brand) nm=nm.split(p0.brand).join(' ').replace(/\s+/g,' ').trim();
+        menu=nm; brand=p0.brand||'';
+      } else if(packs.length>1){
+        var PROT=/한우|소고기|닭|생선|대구|흰살|연어|달걀|노른자|두부/;
+        var list=packs.map(function(x){
+          var c=coreName(x.name,x.brand).replace(/(페이스트|토핑|큐브|묽은|소분)+$/,'');
+          return {c:c, b:x.brand||'', prot:PROT.test(c)};
+        }).filter(function(o){ return o.c; });
+        list.sort(function(a,b){ return (b.prot?1:0)-(a.prot?1:0); });   /* 고기·단백질 먼저: 한우 + 비트고구마 → 한우비트고구마 */
+        var seen={};
+        menu=list.filter(function(o){ if(seen[o.c]) return false; seen[o.c]=1; return true; }).map(function(o){ return o.c; }).join('');
+        var bs={}; list.forEach(function(o){ if(o.b) bs[o.b]=1; });
+        var bl=Object.keys(bs);
+        brand=bl.length===1?bl[0]:(list.length?list[list.length-1].b:'');   /* 브랜드가 섞이면 바탕 재료 팩 브랜드 */
+      }
+      var fm=$r('#fMenu'), fb=$r('#fBrand'), ch=false;
+      if(!fm.value.trim()||fm.value.trim()===autoVals.menu){ if(fm.value!==menu){ fm.value=menu; ch=true; } autoVals.menu=menu; }
+      if(!fb.value.trim()||fb.value.trim()===autoVals.brand){ if(fb.value!==brand){ fb.value=brand; ch=true; } autoVals.brand=brand; }
+      if(ch&&!shortTouched) $r('#fShort').value=shortOfMenu(fm.value);
+      if(ch) Array.prototype.forEach.call([fm,fb],function(x){ x.classList.remove('filled'); void x.offsetWidth; if(x.value) x.classList.add('filled'); });
+    }
     function pseudo(){ return {menu:$r('#fMenu').value.trim(), brand:$r('#fBrand').value.trim(), short:$r('#fShort').value.trim(), packIds:chosenPacks()}; }
     function cores(){ return entryCores(pseudo()); }
     function curKeys(){
@@ -3764,6 +3792,7 @@ function openPlanSheet(opts){
     form.addEventListener('change', function(ev){
       if(ev.target.matches&&ev.target.matches('#packPick input')){
         var lab=ev.target.closest('.packchip'); if(lab) lab.classList.toggle('on',ev.target.checked);
+        packAutoFill();
         renderBase(); renderTable(); paintPackSum();
       }
     });
