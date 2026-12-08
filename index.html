@@ -166,6 +166,8 @@ button{font-family:inherit}
 .mg-bar span{flex:1}
 .mg-bar.idle{opacity:.85}
 .mg-bar .mini[disabled]{opacity:.45}
+.radio-row{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:0 0 8px;border:1px solid #F0E2D6;border-radius:14px;background:#FFFCF8;font-size:14px;font-weight:600}
+.radio-row input{width:18px;height:18px;accent-color:#E8735A;margin:0}
 .paste-box{margin:0 0 12px;padding:10px 12px;border-radius:14px;background:#FFF7EC;border:1px solid #F3DFC6}
 .paste-box>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:800;color:#8A4F38}
 .paste-box>summary::-webkit-details-marker{display:none}
@@ -684,7 +686,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.04-2';
+var APP_VERSION='2026.12.08';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -922,6 +924,9 @@ function normalize(s){
       /* 먹인 기록으로 자동 개봉된 팩 표시 (기록을 지우면 개봉도 되돌리기 위해) */
       if(it.autoOpened&&stRec.opened) stRec.autoOpened=true;
       if(isDate(it.finishedOn)) stRec.finishedOn=it.finishedOn;   /* 마지막으로 한 팩을 다 먹은 날 */
+      if(it.place==='freezer'&&stRec.status==='arrived'&&!stRec.opened) stRec.place='freezer';   /* 냉동실 보관 (개봉하면 냉장) */
+      var dc=Math.max(0,Math.min(99,Math.round(num(it.discarded,0))));
+      if(dc){ stRec.discarded=dc; if(isDate(it.discardedOn)) stRec.discardedOn=it.discardedOn; }   /* 먹지 않고 버린 팩 수 */
       out.stock.push(stRec);
     });
   }
@@ -1464,6 +1469,45 @@ function packAlertsHTML(which){
 /* ───────── 식단 ↔ 재고: 개봉·다 먹은 팩 정리 ─────────
    식단에 쓰는 팩을 재료별로 하나씩 고릅니다 (한우감자미음 → 한우 1팩 + 감자 1팩).
    같은 재료 팩이 여러 개면 개봉 중인 것 → 먼저 도착한 것 순서. */
+/* ───────── 냉동실 · 버리기 ───────── */
+function isFrozen(x){ return !!x&&x.status==='arrived'&&x.place==='freezer'&&!x.opened; }
+/* 한 팩을 냉장 ↔ 냉동으로 옮겨요. 여러 팩이면 한 팩만 떼어 같은 품목(이름·브랜드·용량)으로 옮기고, 옮겨 간 품목을 돌려줘요 */
+function movePack(x,toFreezer){
+  if(!x||x.status!=='arrived') return x;
+  if(!!isFrozen(x)===!!toFreezer) return x;
+  var spare=x.qty-(x.opened?1:0);
+  if(spare<1) return null;
+  if(x.qty===1&&!x.opened){
+    if(toFreezer) x.place='freezer'; else delete x.place;
+    return x;
+  }
+  x.qty--;
+  var dest=null;
+  state.stock.forEach(function(o){
+    if(dest||o===x||o.status!=='arrived'||o.opened) return;
+    if(!!isFrozen(o)!==!!toFreezer) return;
+    if(o.name===x.name&&(o.brand||'')===(x.brand||'')&&o.size===x.size) dest=o;
+  });
+  if(dest){ dest.qty++; if(toFreezer) dest.place='freezer'; linkLikePack(x,dest); return dest; }
+  dest={id:uid('s'), name:x.name, brand:x.brand||'', size:x.size, qty:1, status:'arrived', arrived:x.arrived||todayISO(), expected:'', opened:'', shelfLife:x.shelfLife||3, expiryDate:x.expiryDate||'', note:x.note||''};
+  if(toFreezer) dest.place='freezer';
+  state.stock.push(dest);
+  linkLikePack(x,dest);
+  return dest;
+}
+/* 식단에 x 팩이 연결돼 있으면 옮겨 간 팩(dest)도 같이 연결해요 (그래야 그 팩을 열어 써요) */
+function linkLikePack(x,dest){
+  var ch=false;
+  Object.keys(state.meals||{}).forEach(function(d){
+    ['am','pm'].forEach(function(k){
+      var m=state.meals[d]&&state.meals[d][k];
+      if(m&&Array.isArray(m.packIds)&&m.packIds.indexOf(x.id)>=0&&m.packIds.indexOf(dest.id)<0){ m.packIds.push(dest.id); ch=true; }
+    });
+  });
+  if(ch) rebuildRuns();
+}
+/* 개봉하려는 팩이 냉동실 팩이면 한 팩을 냉장으로 꺼내서 그 팩을 열어요 */
+function thawForOpen(x){ return isFrozen(x)?(movePack(x,false)||x):x; }
 function entryPackPicks(e,forDone){
   var r=entryStockFor(e), groups={}, order=[];
   r.packs.forEach(function(x){
@@ -1485,6 +1529,7 @@ function entryPackPicks(e,forDone){
     if(!have.length) return;
     have.sort(function(a,b){
       if(!!a.opened!==!!b.opened) return a.opened?-1:1;
+      if(isFrozen(a)!==isFrozen(b)) return isFrozen(a)?1:-1;   /* 냉장 팩 먼저, 냉동은 그다음 */
       return String(a.arrived||'9999')<String(b.arrived||'9999')?-1:1;
     });
     out.push({core:c, pack:have[0]});
@@ -2239,9 +2284,10 @@ function itemHTML(s){
     if(s.expected) sub=mdShort(s.expected)+' 도착 예정';
     else sub='도착 예정';
   } else {
-    sub='도착 '+mdShort(s.arrived||t)+' · 냉장 '+(s.shelfLife||3)+'일';
+    sub='도착 '+mdShort(s.arrived||t)+(isFrozen(s)?' · 🧊 냉동 보관':' · 냉장 '+(s.shelfLife||3)+'일');
     if(s.opened) sub+=' · 개봉 '+mdShort(s.opened);
   }
+  if(s.discarded) sub+=' · 버림 '+s.discarded+'팩';
   if(s.expiryDate) sub+=' · 유통기한 '+mdShort(s.expiryDate);
   var expChip='';
   if(s.status==='expected'&&s.expected){
@@ -2265,6 +2311,12 @@ function itemHTML(s){
     /* 다 먹은 팩: 같은 팩을 다시 샀을 때 이름·브랜드·용량을 그대로 복사해 새로 추가 */
     tools+='<button class="mini mini-primary" data-act="stock-readd" data-id="'+s.id+'">다시 추가</button>';
   }
+  if(s.status==='arrived'&&s.qty-(s.opened?1:0)>0){
+    tools+=isFrozen(s)
+      ?'<button class="mini" data-act="stock-thaw" data-id="'+s.id+'">냉장으로 옮기기</button>'
+      :'<button class="mini" data-act="stock-freeze" data-id="'+s.id+'">🧊 냉동실로</button>';
+  }
+  if(s.status==='arrived'&&s.qty>0) tools+='<button class="mini" data-act="stock-discard" data-id="'+s.id+'">버리기</button>';
   tools+='<button class="mini" data-act="stock-edit" data-id="'+s.id+'">수정</button>';
 
   var links=stockLinkBadges(s);
@@ -2354,6 +2406,7 @@ function ingBalance(entries){
       if(!g.size&&size) g.size=size;
       g.packs+=x.qty;
       if(x.status==='expected'){ g.coming+=x.qty*size; return; }
+      if(isFrozen(x)){ g.frozen=(g.frozen||0)+x.qty*size; g.have+=x.qty*size; return; }
       g.have+=x.opened?(packUsage(x).remaining+(x.qty-1)*size):x.qty*size;
     });
     g.need=Math.round(g.need); g.have=Math.round(g.have); g.coming=Math.round(g.coming);
@@ -2365,7 +2418,8 @@ function ingBalance(entries){
   return groups.filter(function(g){ return g.need>0; });
 }
 function balanceText(g){
-  var stock='냉장고 '+g.have+'g'+(g.coming?' + 도착 예정 '+g.coming+'g':'');
+  var fz=Math.round(g.frozen||0);
+  var stock=(fz?(g.have>fz?'냉장고 '+(g.have-fz)+'g + 냉동 '+fz+'g':'냉동 '+fz+'g'):'냉장고 '+g.have+'g')+(g.coming?' + 도착 예정 '+g.coming+'g':'');
   var head='<b>'+esc(g.core)+'</b> 식단 '+g.entryIds.length+'개에 '+g.need+'g'+(g.unknown?'+':'');
   if(g.state==='nostock') return {cls:'short', icon:'⚠️', text:head+' 필요 · 재고에 '+esc(g.core)+' 팩이 없어요'+(g.shortPacks?' (약 '+g.shortPacks+'팩 필요)':'')};
   if(g.state==='short') return {cls:'short', icon:'⚠️', text:head+' 필요 · '+stock+' → '+(g.shortPacks?'약 '+g.shortPacks+'팩 부족':(g.need-g.have-g.coming)+'g 부족')};
@@ -2577,6 +2631,7 @@ function renderStock(){
         '<div class="dday-side">'+
           '<div class="dday-lab">'+lab+'</div>'+
           '<button class="mini mini-primary" data-act="stock-finish" data-id="'+s.id+'">다 먹었어요</button>'+
+          '<button class="mini" style="margin-top:6px" data-act="stock-discard" data-id="'+s.id+'" data-opened="1">버렸어요</button>'+
         '</div>'+
       '</div>';
     }).join('');
@@ -2585,11 +2640,12 @@ function renderStock(){
   var arrived=state.stock.filter(function(s){ return s.status==='arrived'; });
   var expected=state.stock.filter(function(s){ return s.status==='expected'; })
     .sort(function(a,b){ return cmpStr(a.expected||'9999-12-31',b.expected||'9999-12-31')||String(a.name).localeCompare(String(b.name),'ko'); });
+  var frozen=sortFridge(arrived.filter(function(s){ return isFrozen(s)&&s.qty>0; }));
 
   var html=balanceCardHTML()+warn;
-  html+='<div class="sec-head"><span class="sec-title">보유 · 냉장고</span><span class="sec-sub">'+sumQty(arrived)+'팩</span></div>';
   /* 다 먹은 팩(0팩·개봉 안 함)은 아래에 접어 둬요 */
-  var inFridge=sortFridge(arrived.filter(function(s){ return s.qty>0||!!s.opened; }));
+  var inFridge=sortFridge(arrived.filter(function(s){ return (s.qty>0||!!s.opened)&&!isFrozen(s); }));
+  html+='<div class="sec-head"><span class="sec-title">보유 · 냉장고</span><span class="sec-sub">'+sumQty(inFridge)+'팩</span></div>';
   var emptied=arrived.filter(function(s){ return !(s.qty>0||!!s.opened); })
     .sort(function(a,b){ return cmpStr(b.finishedOn||'',a.finishedOn||'')||String(a.name).localeCompare(String(b.name),'ko'); });
   html+=inFridge.length?inFridge.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px">보유 중인 팩이 없어요.</div>';
@@ -2600,6 +2656,8 @@ function renderStock(){
       '<button type="button" class="btn btn-ghost btn-block" style="margin-top:4px" data-act="stock-clear-empty">다 먹은 팩 '+emptied.length+'개 모두 지우기</button>'+
       '</details>';
   }
+  html+='<div class="sec-head"><span class="sec-title">보유 · 냉동실 🧊</span><span class="sec-sub">'+sumQty(frozen)+'팩</span></div>';
+  html+=frozen.length?frozen.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px;line-height:1.5">냉동실 팩이 없어요.<br>새 품목을 <b>냉동실에 있음</b>으로 추가하거나, 냉장 팩에서 <b>🧊 냉동실로</b>를 눌러요.</div>';
   html+='<div class="sec-head"><span class="sec-title">도착 예정</span><span class="sec-sub">'+sumQty(expected)+'팩</span></div>';
   html+=expected.length?expected.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px">도착 예정인 팩이 없어요.</div>';
   html+='<button class="btn btn-ghost btn-block" style="margin-top:6px" data-act="stock-new">＋ 품목 추가</button>';
@@ -3233,7 +3291,7 @@ function autoOpenLinkedPacks(e,date){
   var pk=entryPackPicks(e);
   if(isFirst) pk.picks.forEach(function(x){
     var s=x.pack;
-    if(!s.opened){ s.opened=date; s.autoOpened=true; openedNames.push(s.name); }
+    if(!s.opened){ s=thawForOpen(s); s.opened=date; s.autoOpened=true; openedNames.push(s.name); }
   });
   r.packs.forEach(function(s){
     if(s.status!=='expected') return;
@@ -3323,7 +3381,8 @@ function packPickHTML(e){
     var sub;
     if(s.status==='expected') sub='도착 예정'+(s.expected?' '+mdShort(s.expected):'');
     else if(!(s.qty>0)&&!s.opened) sub='다 먹음';
-    else sub=(s.opened?'개봉 '+mdShort(s.opened):'냉장')+' · '+s.qty+'팩';
+    else sub=(s.opened?'개봉 '+mdShort(s.opened):(isFrozen(s)?'냉동':'냉장'))+' · '+s.qty+'팩';
+    if(s.brand) sub=s.brand+' · '+sub;
     var used=state.entries.filter(function(x){ return (!e||x.id!==e.id)&&packIdsOf(x).indexOf(s.id)>=0; });
     if(used.length) sub='사용 중 '+mdShort(used[0].start)+'~'+mdShort(used[0].end);
     return '<label class="packchip'+(on?' on':'')+(s.status==='expected'?' expected':'')+'">'+
@@ -4002,7 +4061,8 @@ function openStockSheet(id,copyId){
       '<label class="field">냉장 기한 (일)<input id="fLife" type="number" inputmode="numeric" min="1" max="14" value="'+(v?v.shelfLife:3)+'"></label>'+
     '</div>'+
     '<label class="field">상태<select id="fStatus">'+
-      '<option value="arrived"'+((s?s.status==='arrived':!tpl)?' selected':'')+'>냉장고에 있음</option>'+
+      '<option value="arrived"'+((s?(s.status==='arrived'&&!isFrozen(s)):!tpl)?' selected':'')+'>냉장고에 있음</option>'+
+      '<option value="freezer"'+(s&&isFrozen(s)?' selected':'')+'>냉동실에 있음</option>'+
       '<option value="expected"'+((s?s.status==='expected':!!tpl)?' selected':'')+'>도착 예정</option>'+
     '</select></label>'+
     '<div class="field-row">'+
@@ -4066,6 +4126,8 @@ function openStockSheet(id,copyId){
       };
       if(s&&s.autoOpened&&rec.opened===s.opened) rec.autoOpened=true;
       if(s&&isDate(s.finishedOn)) rec.finishedOn=s.finishedOn;
+      if(s&&s.discarded){ rec.discarded=s.discarded; if(s.discardedOn) rec.discardedOn=s.discardedOn; }
+      if(root.querySelector('#fStatus').value==='freezer'&&!rec.opened) rec.place='freezer';
       if(rec.status==='arrived'&&!isDate(rec.arrived)) rec.arrived=todayISO();
       if(rec.status==='expected'){ rec.opened=''; delete rec.autoOpened; }
       if(s){ state.stock=state.stock.map(function(x){ return x.id===s.id?rec:x; }); }
@@ -4082,7 +4144,7 @@ function openOpenSheet(id){
     '<p class="sheet-note">'+esc(s.name)+' · '+s.size+'g · 지금 '+s.qty+'팩</p>'+
     '<label class="field">개봉일<input id="fOpened" type="date" value="'+todayISO()+'"></label>'+
     '<label class="field">냉장 기한 (일)<input id="fLife" type="number" inputmode="numeric" min="1" max="14" value="'+(s.shelfLife||3)+'"></label>'+
-    '<p class="sheet-note">개봉한 날 포함 3일 안에 다 먹이는 걸로 계산해요 (예: 11/17 개봉 → 11/19까지). 냉동 보관은 하지 않아요.</p>'+
+    '<p class="sheet-note">개봉한 날 포함 3일 안에 다 먹이는 걸로 계산해요 (예: 11/17 개봉 → 11/19까지).'+(isFrozen(s)?' 냉동실 팩은 한 팩을 냉장으로 꺼내서 열어요.':'')+'</p>'+
     '<div class="sheet-actions">'+
       '<button type="button" class="btn btn-ghost" data-act="close-sheet">취소</button>'+
       '<button type="submit" class="btn btn-primary">개봉 시작</button>'+
@@ -4093,6 +4155,7 @@ function openOpenSheet(id){
       ev.preventDefault();
       var d=root.querySelector('#fOpened').value;
       if(!isDate(d)) d=todayISO();
+      s=thawForOpen(s);
       s.opened=d; delete s.autoOpened;   /* 직접 연 팩은 자동 되돌리기 대상이 아님 */
       s.shelfLife=Math.max(1,Math.min(14,Math.round(num(root.querySelector('#fLife').value,3))));
       save(); closeSheet(); render(); toast('D-day를 켰어요');
@@ -4473,6 +4536,56 @@ function finishPack(id){
   s.opened=''; delete s.autoOpened;
   s.finishedOn=todayISO();
   save(); render(); toast('한 팩 비웠어요');
+}
+
+function movePackAct(id,toFreezer){
+  var s=findStock(id); if(!s) return;
+  var r=movePack(s,toFreezer);
+  if(!r){ toast('옮길 수 있는 팩이 없어요'); return; }
+  save(); render(); toast(toFreezer?'🧊 한 팩을 냉동실로 옮겼어요':'한 팩을 냉장고로 옮겼어요');
+}
+/* 먹지 않고 버리기: 개봉한 팩(남은 양) 또는 안 뜯은 팩 N개 */
+function openDiscardSheet(id,openedOnly){
+  var s=findStock(id); if(!s||s.status!=='arrived'||!(s.qty>0)) return;
+  var closed=s.qty-(s.opened?1:0);
+  var left=s.opened?packUsage(s).remaining:0;
+  var opts='';
+  if(s.opened) opts+='<label class="radio-row"><input type="radio" name="dWhat" value="opened" checked> 개봉한 팩 (남은 양 약 '+left+'g)</label>';
+  if(closed>0&&!openedOnly) opts+='<label class="radio-row"><input type="radio" name="dWhat" value="closed"'+(s.opened?'':' checked')+'> 안 뜯은 팩'+(isFrozen(s)?' (냉동)':'')+'</label>';
+  if(!(s.opened&&closed>0&&!openedOnly)) opts='';   /* 고를 게 하나뿐이면 선택지는 안 보여요 */
+  else opts='<p class="sheet-note" style="margin:0 0 6px">어떤 팩을 버렸나요?</p>'+opts;
+  var body='<form id="discardForm" novalidate>'+
+    '<p class="sheet-note">'+esc(s.name)+' · '+s.size+'g · 지금 '+s.qty+'팩'+((s.opened&&(openedOnly||!closed))?'<br>개봉한 팩(남은 양 약 '+left+'g)을 버려요.':'')+'<br>먹이지 않고 버린 팩을 재고에서 빼요. 먹인 기록과 식단은 그대로예요.</p>'+
+    opts+
+    ((closed>0&&!openedOnly)?'<label class="field" id="dCntWrap"'+(s.opened?' style="display:none"':'')+'>버린 팩 수<input id="dCnt" type="number" inputmode="numeric" min="1" max="'+closed+'" value="1"></label>':'')+
+    '<div class="sheet-actions">'+
+      '<button type="button" class="btn btn-ghost" data-act="close-sheet">취소</button>'+
+      '<button type="submit" class="btn btn-danger">버림으로 기록</button>'+
+    '</div>'+
+  '</form>';
+  openSheet({title:'🗑 먹지 않고 버리기', body:body, onMount:function(root){
+    var form=root.querySelector('#discardForm');
+    function what(){ var r=form.querySelector('input[name="dWhat"]:checked'); return r?r.value:(s.opened?'opened':'closed'); }
+    form.addEventListener('change', function(){
+      var w=form.querySelector('#dCntWrap'); if(w) w.style.display=(what()==='closed')?'':'none';
+    });
+    form.addEventListener('submit', function(ev){
+      ev.preventDefault();
+      var n=1, msg;
+      if(what()==='opened'){
+        s.qty=Math.max(0,s.qty-1); s.opened=''; delete s.autoOpened;
+        s.finishedOn=todayISO();   /* 이 팩은 끝났어요 (다 먹은 팩 정리 카드에서 또 묻지 않게) */
+        msg='개봉한 팩을 버림으로 기록했어요';
+      } else {
+        n=Math.max(1,Math.min(closed,Math.round(num((form.querySelector('#dCnt')||{}).value,1))));
+        s.qty=Math.max(0,s.qty-n);
+        msg=n+'팩을 버림으로 기록했어요';
+      }
+      s.discarded=(s.discarded||0)+n; s.discardedOn=todayISO();
+      if(!(s.qty>0)) delete s.place;
+      save(); closeSheet(); render(); toast(msg);
+    });
+  }});
 }
 
 function markArrived(id){
@@ -5355,6 +5468,9 @@ document.addEventListener('click', function(ev){
       if(so){ so.opened=''; delete so.autoOpened; save(); render(); toast('개봉을 취소했어요'); }
       break;
     case 'stock-finish': finishPack(id); break;
+    case 'stock-freeze': movePackAct(id,true); break;
+    case 'stock-thaw': movePackAct(id,false); break;
+    case 'stock-discard': openDiscardSheet(id,el.getAttribute('data-opened')==='1'); break;
     case 'stock-arrive': markArrived(id); break;
     case 'stock-del': deleteStock(id); break;
     case 'ing-new': openIngSheet(null); break;
