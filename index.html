@@ -178,6 +178,9 @@ button{font-family:inherit}
 .paste-mini summary{cursor:pointer;color:#A0715A;font-weight:700;padding:4px 0}
 .paste-mini textarea{width:100%;box-sizing:border-box;margin-top:6px;border:1px solid #F0E2D6;border-radius:12px;padding:8px 10px;font-size:16px;background:#FFFCF8;font-family:inherit}
 #aPlace button{font-size:13px;min-height:38px}
+.ing-search{position:sticky;top:8px;z-index:5;display:flex;align-items:center;gap:8px;background:#FFFCF8;border:1px solid #F0E2D6;border-radius:16px;padding:6px 8px 6px 12px;margin:10px 0 12px;box-shadow:0 4px 14px rgba(160,120,90,.08)}
+.ing-search input{flex:1;min-width:0;border:0;background:transparent;font-size:16px;padding:6px 0;outline:none;font-family:inherit}
+.ing-search .mini{margin:0}
 #zMode button{font-size:13px;min-height:38px}
 .radio-row{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:0 0 8px;border:1px solid #F0E2D6;border-radius:14px;background:#FFFCF8;font-size:14px;font-weight:600}
 .radio-row input{width:18px;height:18px;accent-color:#E8735A;margin:0}
@@ -699,7 +702,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.10';
+var APP_VERSION='2026.12.10-2';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -2771,7 +2774,7 @@ function ingExtraHTML(g){
   return html;
 }
 
-var ingDoneOpen=false;
+var ingDoneOpen=false, ingQuery='';
 function renderIng(){
   var counts={done:0,testing:0,caution:0,todo:0};
   state.ingredients.forEach(function(g){ counts[g.status]=(counts[g.status]||0)+1; });
@@ -2804,7 +2807,7 @@ function renderIng(){
     var seg=ING_ST.map(function(s){
       return '<button data-act="ing-status" data-id="'+g.id+'" data-v="'+s.v+'" class="'+(g.status===s.v?'on':'')+'">'+s.l+'</button>';
     }).join('');
-    return '<div class="ing">'+
+    return '<div class="ing" data-q="'+esc((g.name+' '+(g.memo||'')).toLowerCase())+'">'+
       '<div class="ing-head">'+
         '<span class="ing-emoji">'+esc(g.emoji||'🍽')+'</span>'+
         '<div class="ing-name">'+esc(g.name)+(g.first?'<small>첫 시도 '+mdLong(g.first)+'</small>':'')+'</div>'+
@@ -2821,14 +2824,50 @@ function renderIng(){
     if(gr.st==='done'){
       return '<details class="fold ing-fold" id="ingDoneFold"'+(ingDoneOpen?' open':'')+'><summary>✅ 통과한 재료 '+gr.items.length+'개 <span class="chev">▾</span></summary>'+cards+'</details>';
     }
-    return '<div class="ing-group-head">'+gr.l+' <span>'+gr.items.length+'</span></div>'+cards;
+    return '<div class="ing-grp"><div class="ing-group-head">'+gr.l+' <span>'+gr.items.length+'</span></div>'+cards+'</div>';
   }).join('');
   $('#ingMount').innerHTML=
     '<div class="sec-head"><span class="sec-title">재료 적응 도감</span><span class="sec-sub">총 '+state.ingredients.length+'개</span></div>'+
-    stats+list+
+    stats+
+    '<div class="ing-search"><span>🔍</span><input id="ingSearch" type="text" enterkeyhint="search" placeholder="재료 이름·메모 검색 (예: 양배추)" value="'+esc(ingQuery)+'" autocomplete="off">'+
+      '<button type="button" class="mini" id="ingSearchClear" aria-label="지우기"'+(ingQuery?'':' hidden')+'>✕</button></div>'+
+    '<div id="ingNoHit" class="card hidden" style="color:#797465;font-size:13px;line-height:1.5"></div>'+
+    list+
     '<button class="btn btn-ghost btn-block" style="margin-top:6px" data-act="ing-new">＋ 새 재료 추가</button>';
   var df=document.getElementById('ingDoneFold');
-  if(df) df.addEventListener('toggle', function(){ ingDoneOpen=df.open; });
+  if(df) df.addEventListener('toggle', function(){ if(!ingQuery) ingDoneOpen=df.open; });
+  var si=document.getElementById('ingSearch');
+  si.addEventListener('input', function(){ ingQuery=si.value; applyIngSearch(); });
+  document.getElementById('ingSearchClear').addEventListener('click', function(){ ingQuery=''; si.value=''; applyIngSearch(); si.focus(); });
+  applyIngSearch();
+}
+/* 재료 도감 검색: 다시 그리지 않고 카드만 숨겨요 (입력 중 키보드가 안 닫히게) */
+function applyIngSearch(){
+  var root=document.getElementById('ingMount'); if(!root) return;
+  var q=String(ingQuery||'').trim().toLowerCase().replace(/\s+/g,'');
+  var hits=0;
+  Array.prototype.forEach.call(root.querySelectorAll('.ing[data-q]'), function(c){
+    var ok=!q||c.getAttribute('data-q').replace(/\s+/g,'').indexOf(q)>=0;
+    c.classList.toggle('hidden',!ok); if(ok) hits++;
+  });
+  Array.prototype.forEach.call(root.querySelectorAll('.ing-grp'), function(g){
+    var n=g.querySelectorAll('.ing:not(.hidden)').length;
+    g.classList.toggle('hidden', !!q&&!n);
+    var sp=g.querySelector('.ing-group-head span'); if(sp) sp.textContent=n;
+  });
+  var df=document.getElementById('ingDoneFold');
+  if(df){
+    var any=!!df.querySelector('.ing:not(.hidden)');
+    df.classList.toggle('hidden', !!q&&!any);
+    df.open=q?any:ingDoneOpen;   /* 검색 중엔 통과 재료도 펼쳐서 보여요 */
+  }
+  var stats=root.querySelector('.stats'); if(stats) stats.classList.toggle('hidden',!!q);
+  var clr=document.getElementById('ingSearchClear'); if(clr) clr.hidden=!q;
+  var nh=document.getElementById('ingNoHit');
+  if(nh){
+    nh.classList.toggle('hidden', !q||hits>0);
+    if(q&&!hits) nh.innerHTML='"'+esc(ingQuery.trim())+'" 재료가 도감에 없어요.<br><button class="mini mini-primary" style="margin-top:8px" data-act="ing-new" data-name="'+esc(ingQuery.trim())+'">＋ "'+esc(ingQuery.trim())+'" 추가하기</button>';
+  }
 }
 
 /* ───────── 브랜드별 정보 ───────── */
@@ -4279,12 +4318,12 @@ function openOpenSheet(id){
   }});
 }
 
-function openIngSheet(id){
+function openIngSheet(id,preName){
   var g=id?null:null;
   state.ingredients.forEach(function(x){ if(x.id===id) g=x; });
   var body='<form id="ingForm" novalidate>'+
     '<div class="field-row">'+
-      '<label class="field">재료 이름<input id="fName" type="text" value="'+esc(g?g.name:'')+'" placeholder="예: 양배추"></label>'+
+      '<label class="field">재료 이름<input id="fName" type="text" value="'+esc(g?g.name:(preName||''))+'" placeholder="예: 양배추"></label>'+
       '<label class="field">이모지<input id="fEmoji" type="text" maxlength="4" value="'+esc(g?g.emoji:'🍽')+'"></label>'+
     '</div>'+
     '<label class="field">상태<select id="fStatus">'+ING_ST.map(function(s){
@@ -5726,7 +5765,7 @@ document.addEventListener('click', function(ev){
     case 'stock-discard': openDiscardSheet(id,el.getAttribute('data-opened')==='1'); break;
     case 'stock-arrive': markArrived(id); break;
     case 'stock-del': deleteStock(id); break;
-    case 'ing-new': openIngSheet(null); break;
+    case 'ing-new': openIngSheet(null, el.getAttribute('data-name')||''); break;
     case 'ing-edit': openIngSheet(id); break;
     case 'ing-status': setIngStatus(id, el.getAttribute('data-v')); break;
     case 'ing-snooze': ingSnooze[id]=true; render(); break;
