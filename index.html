@@ -172,6 +172,12 @@ button{font-family:inherit}
 .pg-sub{font-size:12px;color:#877B6F;font-weight:700}
 .pg-btns{margin-left:auto;display:flex;gap:6px}
 .pg-btns .mini{margin:0}
+.exp-chips{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 10px}
+.exp-chips .mini{margin:0}
+.paste-mini{margin:0 0 10px;font-size:13px}
+.paste-mini summary{cursor:pointer;color:#A0715A;font-weight:700;padding:4px 0}
+.paste-mini textarea{width:100%;box-sizing:border-box;margin-top:6px;border:1px solid #F0E2D6;border-radius:12px;padding:8px 10px;font-size:16px;background:#FFFCF8;font-family:inherit}
+#aPlace button{font-size:13px;min-height:38px}
 #zMode button{font-size:13px;min-height:38px}
 .radio-row{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:0 0 8px;border:1px solid #F0E2D6;border-radius:14px;background:#FFFCF8;font-size:14px;font-weight:600}
 .radio-row input{width:18px;height:18px;accent-color:#E8735A;margin:0}
@@ -693,7 +699,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.08-3';
+var APP_VERSION='2026.12.10';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -4776,12 +4782,71 @@ function openDiscardSheet(id,openedOnly){
   }});
 }
 
+/* 도착 처리: 도착한 날 + 유통기한(소비기한) + 냉장/냉동을 한 번에 */
 function markArrived(id){
   var s=findStock(id);
   if(!s) return;
-  s.status='arrived';
-  s.arrived=todayISO();
-  save(); render(); toast('도착 처리했어요');
+  var t=todayISO(), place='fridge';
+  var body='<form id="arriveForm" novalidate>'+
+    '<p class="sheet-note">'+esc(s.name)+(s.brand?' · '+esc(s.brand):'')+' · '+s.size+'g · '+s.qty+'팩</p>'+
+    '<div class="field-row">'+
+      '<label class="field">도착한 날<input id="aDate" type="date" value="'+t+'"></label>'+
+      '<label class="field">유통기한 (선택)<input id="aExp" type="date" value="'+esc(s.expiryDate||'')+'"></label>'+
+    '</div>'+
+    '<div class="exp-chips" id="aChips"></div>'+
+    '<details class="paste-mini"><summary>📋 포장지 글자로 유통기한 채우기</summary>'+
+      '<textarea id="aPaste" rows="3" placeholder="포장지 글자를 붙여 넣으면 유통기한(소비기한)을 찾아 채워요"></textarea>'+
+      '<p class="sheet-note" id="aPasteRes"></p>'+
+    '</details>'+
+    '<div class="field" style="margin-top:6px">어디에 넣었어요?'+
+      '<div class="seg" id="aPlace" style="margin-top:6px">'+
+        '<button type="button" class="on" data-pl="fridge">냉장고</button>'+
+        '<button type="button" data-pl="freezer">🧊 냉동실 (팩째)</button>'+
+      '</div>'+
+    '</div>'+
+    '<div class="sheet-actions">'+
+      '<button type="button" class="btn btn-ghost" data-act="close-sheet">취소</button>'+
+      '<button type="submit" class="btn btn-primary">도착 처리</button>'+
+    '</div>'+
+  '</form>';
+  openSheet({title:'📦 도착 처리', body:body, onMount:function(root){
+    var form=root.querySelector('#arriveForm');
+    function chips(){
+      var base=isDate(form.querySelector('#aDate').value)?form.querySelector('#aDate').value:t;
+      form.querySelector('#aChips').innerHTML=[3,5,7,10,14].map(function(n){
+        var d=addDays(base,n);
+        return '<button type="button" class="mini" data-exp="'+d+'">+'+n+'일 ('+mdShort(d)+')</button>';
+      }).join('');
+    }
+    chips();
+    form.querySelector('#aDate').addEventListener('change', chips);
+    form.addEventListener('click', function(ev){
+      var b=ev.target.closest?ev.target.closest('button'):null; if(!b) return;
+      if(b.hasAttribute('data-exp')){ var e=form.querySelector('#aExp'); e.value=b.getAttribute('data-exp'); e.classList.remove('filled'); void e.offsetWidth; e.classList.add('filled'); }
+      if(b.hasAttribute('data-pl')){
+        place=b.getAttribute('data-pl');
+        Array.prototype.forEach.call(form.querySelectorAll('[data-pl]'),function(x){ x.classList.toggle('on',x===b); });
+      }
+    });
+    var pa=form.querySelector('#aPaste');
+    function tryPaste(){
+      var r=parsePackText(pa.value||'');
+      var out=form.querySelector('#aPasteRes');
+      if(r.expiry){ var e=form.querySelector('#aExp'); e.value=r.expiry; e.classList.remove('filled'); void e.offsetWidth; e.classList.add('filled'); out.textContent='✓ 유통기한 '+mdShort(r.expiry)+'을 채웠어요'; }
+      else out.textContent=pa.value.trim()?'날짜를 못 찾았어요. 직접 골라 주세요.':'';
+    }
+    pa.addEventListener('input', tryPaste);
+    form.addEventListener('submit', function(ev){
+      ev.preventDefault();
+      var d=form.querySelector('#aDate').value, e=form.querySelector('#aExp').value;
+      s.status='arrived';
+      s.arrived=isDate(d)?d:t;
+      s.expiryDate=isDate(e)?e:'';
+      if(place==='freezer'){ s.place='freezer'; s.frozenOn=s.arrived; } else { delete s.place; }
+      save(); closeSheet(); render();
+      toast((place==='freezer'?'🧊 냉동실로 ':'')+'도착 처리했어요'+(s.expiryDate?' · 유통기한 '+mdShort(s.expiryDate):''));
+    });
+  }});
 }
 
 /* 다 먹은 팩(0팩·개봉 안 함)을 한 번에 지우기 */
