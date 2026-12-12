@@ -181,6 +181,7 @@ button{font-family:inherit}
 .ing-search{position:sticky;top:8px;z-index:5;display:flex;align-items:center;gap:8px;background:#FFFCF8;border:1px solid #F0E2D6;border-radius:16px;padding:6px 8px 6px 12px;margin:10px 0 12px;box-shadow:0 4px 14px rgba(160,120,90,.08)}
 .ing-search input{flex:1;min-width:0;border:0;background:transparent;font-size:16px;padding:6px 0;outline:none;font-family:inherit}
 .ing-search .mini{margin:0}
+.stock-add-top{margin:2px 0 12px}
 #zMode button{font-size:13px;min-height:38px}
 .radio-row{display:flex;align-items:center;gap:8px;padding:10px 12px;margin:0 0 8px;border:1px solid #F0E2D6;border-radius:14px;background:#FFFCF8;font-size:14px;font-weight:600}
 .radio-row input{width:18px;height:18px;accent-color:#E8735A;margin:0}
@@ -702,7 +703,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.11';
+var APP_VERSION='2026.12.12';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -2731,7 +2732,8 @@ function renderStock(){
     .sort(function(a,b){ return cmpStr(a.expected||'9999-12-31',b.expected||'9999-12-31')||String(a.name).localeCompare(String(b.name),'ko'); });
   var frozen=sortFridge(arrived.filter(function(s){ return isFrozen(s)&&s.qty>0; }));
 
-  var html=balanceCardHTML()+warn;
+  /* 품목 추가는 맨 위에서 바로 (목록이 길어도 내려가지 않게) */
+  var html='<button class="btn btn-primary btn-block stock-add-top" data-act="stock-new">＋ 품목 추가</button>'+balanceCardHTML()+warn;
   /* 다 먹은 팩(0팩·개봉 안 함)은 아래에 접어 둬요 */
   var inFridge=sortFridge(arrived.filter(function(s){ return (s.qty>0||!!s.opened)&&!isFrozen(s); }));
   html+='<div class="sec-head"><span class="sec-title">보유 · 냉장고</span><span class="sec-sub">'+sumQty(inFridge)+'팩</span></div>';
@@ -2750,7 +2752,7 @@ function renderStock(){
   html+=frozen.length?frozenCardsHTML(frozen):'<div class="card" style="color:#797465;font-size:12.5px;line-height:1.5">냉동실 팩이 없어요.<br>새 품목을 <b>냉동실에 있음</b>으로 추가하거나, 냉장 팩에서 <b>🧊 냉동실로</b>를 눌러요.</div>';
   html+='<div class="sec-head"><span class="sec-title">도착 예정</span><span class="sec-sub">'+sumQty(expected)+'팩</span></div>';
   html+=expected.length?expected.map(itemHTML).join(''):'<div class="card" style="color:#797465;font-size:12.5px">도착 예정인 팩이 없어요.</div>';
-  html+='<button class="btn btn-ghost btn-block" style="margin-top:6px" data-act="stock-new">＋ 품목 추가</button>';
+  html+='<button class="btn btn-ghost btn-block" style="margin-top:6px" data-act="stock-new">＋ 품목 추가</button>';   /* 목록 끝에서도 */
   var pa=packAlertsHTML(), pd=packDoneHTML();
   $('#stockWarnMount').innerHTML=(pd?'<div class="sec-head"><span class="sec-title">다 먹은 팩 정리</span></div>'+pd:'')+
     (pa?'<div class="sec-head"><span class="sec-title">곧 먹을 식단 · 팩 확인</span><span class="sec-sub">'+ALERT_DAYS+'일 안</span></div>'+pa:'');
