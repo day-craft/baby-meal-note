@@ -715,7 +715,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.19';
+var APP_VERSION='2026.12.19-2';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3413,6 +3413,26 @@ function openLogSheet(date){
 
 /* 연결된 팩이 있는 식단의 '첫 먹인 기록'을 저장하면 그 팩을 기록 날짜로 자동 개봉.
    도착 예정(expected) 팩은 건드리지 않고 안내만 해요. */
+/* 먹인 기록은 있는데 그때 팩이 아직 '도착 예정'이라 개봉 표시를 못 한 식단을 이어 줘요.
+   (도착 처리할 때 + 앱 시작 때) 최근 7일 안에 걸친 식단만, 그 재료로 개봉 중인 팩이 없을 때만 */
+function repairMissedOpens(){
+  var t=todayISO(), from=addDays(t,-7), out=[];
+  state.entries.forEach(function(e){
+    if(e.end<from||e.start>t) return;
+    var first=null;
+    for(var d=e.start; d<=e.end&&d<=t; d=addDays(d,1)){ if(logHasEaten(entryLog(e,d))){ first=d; break; } }
+    if(!first) return;
+    entryPackPicks(e).picks.forEach(function(x){
+      var s=x.pack;
+      if(s.opened||s.status!=='arrived'||!(s.qty>0)||isFrozen(s)) return;
+      if(s.finishedOn&&s.finishedOn>=first) return;   /* 그 뒤에 손으로 정리한 팩은 건드리지 않아요 */
+      var od=(s.arrived&&s.arrived>first)?s.arrived:first;
+      if(od>t) return;
+      s.opened=od; s.autoOpened=true; out.push(s.name+' '+mdShort(od));
+    });
+  });
+  return out;
+}
 function autoOpenLinkedPacks(e,date){
   var r=entryStockFor(e);
   if(!r.packs.length) return null;
@@ -4893,8 +4913,9 @@ function markArrived(id){
       s.arrived=isDate(d)?d:t;
       s.expiryDate=isDate(e)?e:'';
       if(place==='freezer'){ s.place='freezer'; s.frozenOn=s.arrived; } else { delete s.place; }
+      var fixed=(place==='freezer')?[]:repairMissedOpens();   /* 이미 먹인 기록이 있으면 그날 개봉으로 이어요 */
       save(); closeSheet(); render();
-      toast((place==='freezer'?'🧊 냉동실로 ':'')+'도착 처리했어요'+(s.expiryDate?' · 유통기한 '+mdShort(s.expiryDate):''));
+      toast((place==='freezer'?'🧊 냉동실로 ':'')+'도착 처리했어요'+(s.expiryDate?' · 유통기한 '+mdShort(s.expiryDate):'')+(fixed.length?' · 🌱 먹인 기록이 있어 '+fixed.join(', ')+' 개봉으로 표시':''));
     });
   }});
 }
@@ -5956,7 +5977,12 @@ syncStuck();
 
 render();
 initCloud();
-if(mergeSamePortions()){ save(); render(); }   /* 예전에 따로 생긴 같은 소분 줄 합치기 (가족 공유 정보를 읽은 뒤에) */
+(function(){
+  var a=mergeSamePortions();                 /* 예전에 따로 생긴 같은 소분 줄 합치기 */
+  var b=repairMissedOpens();                 /* 먹었는데 개봉 표시가 안 된 팩 이어 주기 */
+  if(a||b.length){ save(); render(); }       /* (가족 공유 정보를 읽은 뒤에 저장) */
+  if(b.length) setTimeout(function(){ toast('🌱 먹인 기록이 있어 '+b.join(', ')+' 개봉으로 표시했어요'); },400);
+})();
 if(bootCorrupt) toast('저장 데이터가 깨져 있어 원문을 따로 보관했어요. 설정에서 백업을 확인해 주세요');
 })();
 </script>
