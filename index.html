@@ -715,7 +715,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.19-2';
+var APP_VERSION='2026.12.19-3';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3425,8 +3425,21 @@ function repairMissedOpens(){
     entryPackPicks(e).picks.forEach(function(x){
       var s=x.pack;
       if(s.opened||s.status!=='arrived'||!(s.qty>0)||isFrozen(s)) return;
-      if(s.finishedOn&&s.finishedOn>=first) return;   /* 그 뒤에 손으로 정리한 팩은 건드리지 않아요 */
       var od=(s.arrived&&s.arrived>first)?s.arrived:first;
+      if(s.finishedOn&&s.finishedOn>=first){
+        /* 이 식단 중에 같은 재료 팩을 이미 한 팩 비웠어요(다 먹었어요).
+           먹인 양이 한 팩을 넘었을 때만, 넘어간 끼니 날짜로 다음 팩을 열어요 (2팩짜리 식단) */
+        var cum=0; od=null;
+        for(var d2=e.start; d2<=e.end&&d2<=t&&!od; d2=addDays(d2,1)){
+          var lg=entryLog(e,d2); if(!lg) continue;
+          ['am','pm'].forEach(function(k){
+            var sl=lg[k]; if(od||!sl||!sl.amount||sl.amount==='skip') return;
+            cum+=slotShare(e,x.core,d2,k)||0;
+            if(cum>(s.size||0)+1) od=d2;
+          });
+        }
+        if(!od) return;
+      }
       if(od>t) return;
       s.opened=od; s.autoOpened=true; out.push(s.name+' '+mdShort(od));
     });
@@ -3445,9 +3458,13 @@ function autoOpenLinkedPacks(e,date){
   var openedNames=[], expectedNames=[];
   /* 재료별로 한 팩씩: 이미 개봉 중인 팩이 있으면 그대로, 없으면 고른 팩을 개봉 */
   var pk=entryPackPicks(e);
-  if(isFirst) pk.picks.forEach(function(x){
+  pk.picks.forEach(function(x){
     var s=x.pack;
-    if(!s.opened){ s=thawForOpen(s); s.opened=date; s.autoOpened=true; openedNames.push(s.name); }
+    if(s.opened) return;
+    /* 첫 끼니이거나, 이 식단 중 같은 재료 팩을 앞서 비웠다면(다 먹었어요) 다음 팩을 열어요 */
+    var nextPack=!!(s.finishedOn&&first&&s.finishedOn>=first&&s.finishedOn<date);
+    if(!isFirst&&!nextPack) return;
+    s=thawForOpen(s); s.opened=date; s.autoOpened=true; openedNames.push(s.name);
   });
   r.packs.forEach(function(s){
     if(s.status!=='expected') return;
@@ -4721,7 +4738,8 @@ function finishPack(id){
   s.qty=Math.max(0,s.qty-1);
   s.opened=''; delete s.autoOpened;
   s.finishedOn=todayISO();
-  save(); render(); toast('한 팩 비웠어요');
+  var nx=(s.qty>0)?repairMissedOpens():[];   /* 먹인 양이 한 팩을 넘었으면 남은 팩을 이어서 열어요 */
+  save(); render(); toast('한 팩 비웠어요'+(nx.length?' · 🌱 먹인 양이 한 팩을 넘어서 다음 팩을 '+nx.join(', ')+' 개봉으로 이어요':''));
 }
 
 /* 🧊 냉동: 팩(또는 개봉한 팩의 남은 양)을 N개로 소분해서 얼리거나, 안 뜯은 팩을 팩째 얼려요 */
