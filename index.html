@@ -265,7 +265,8 @@ button{font-family:inherit}
 .packchip input,.field .packchip input{display:inline-block;width:17px;height:17px;margin:0;padding:0;flex:0 0 auto;accent-color:#E9745B;-webkit-appearance:checkbox;appearance:auto;box-shadow:none}
 .field .packpick{margin-top:6px}
 .packchip.on{background:#FDF2E9;border-color:#F7D9C8;color:#8A4B33}
-.packchip .pk-sub{margin-left:auto;font-size:11px;font-weight:800;color:#877B6F;white-space:nowrap;flex:0 0 auto}
+.packchip .pk-sub{margin-left:auto;font-size:11px;font-weight:800;color:#877B6F;white-space:nowrap;flex:0 0 auto;text-align:right}
+.packchip .pk-used{display:block;margin-top:2px;font-size:10.5px;color:#B5734F}
 .packchip.expected .pk-sub{color:#C08A40}
 .linkbadge{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:800;color:#8A5B3F;background:#FBEEE0;
   border:1px solid #F2DDC9;border-radius:999px;padding:4px 9px;cursor:pointer;letter-spacing:-.01em;-webkit-appearance:none}
@@ -715,7 +716,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.19-3';
+var APP_VERSION='2026.12.22';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -3557,11 +3558,12 @@ function packPickHTML(e){
     else sub=(s.opened?'개봉 '+mdShort(s.opened):(isFrozen(s)?(s.portion?'냉동 소분':'냉동'):'냉장'))+' · '+s.qty+(s.portion?'개':'팩');
     if(s.brand) sub=s.brand+' · '+sub;
     var used=state.entries.filter(function(x){ return (!e||x.id!==e.id)&&packIdsOf(x).indexOf(s.id)>=0; });
-    if(used.length) sub='사용 중 '+mdShort(used[0].start)+'~'+mdShort(used[0].end);
+    /* 다른 식단에서 쓰는 중이어도 보관 위치·개수는 그대로 보여 주고, '사용 중'은 아랫줄에 */
+    var usedTxt=used.length?'사용 중 '+mdShort(used[0].start)+'~'+mdShort(used[0].end):'';
     return '<label class="packchip'+(on?' on':'')+(s.status==='expected'?' expected':'')+'">'+
       '<input type="checkbox" data-pack="'+esc(s.id)+'"'+(on?' checked':'')+'>'+
       '<span>'+esc(s.name)+' <span style="color:#8D8277;font-weight:700">'+s.size+'g</span></span>'+
-      '<span class="pk-sub">'+esc(sub)+'</span></label>';
+      '<span class="pk-sub">'+esc(sub)+(usedTxt?'<span class="pk-used">'+esc(usedTxt)+'</span>':'')+'</span></label>';
   }).join('')+'</div>'+
   (hiddenN?'<p class="sheet-note" style="margin:-6px 0 12px;font-size:11.5px">다 먹은 팩 '+hiddenN+'개는 목록에서 뺐어요.</p>':'');
 }
