@@ -716,7 +716,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.22';
+var APP_VERSION='2026.12.22-2';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -1554,6 +1554,13 @@ function mergeSamePortions(){
   });
   if(!ch) return false;
   state.stock=state.stock.filter(function(x){ return !drop[x.id]; });
+  /* 끼니 기록에 남긴 '쓴 소분'도 합쳐진 줄로 옮겨요 */
+  Object.keys(state.logs||{}).forEach(function(d){
+    ['am','pm'].forEach(function(k){
+      var sl=state.logs[d]&&state.logs[d][k]; if(!sl||!sl.por) return;
+      var np={}; Object.keys(sl.por).forEach(function(id){ var n=drop[id]||id; np[n]=(np[n]||0)+sl.por[id]; }); sl.por=np;
+    });
+  });
   Object.keys(state.meals||{}).forEach(function(d){
     ['am','pm'].forEach(function(k){
       var m=state.meals[d]&&state.meals[d][k];
@@ -1585,7 +1592,7 @@ function entryPackPicks(e,forDone){
     /* 정리 카드용: 이 식단 기간에 같은 재료 팩을 이미 '다 먹었어요'로 정리했으면 또 묻지 않아요 */
     /* (첫날 아침에 끝낸 팩은 앞 식단 것일 수 있어 빼요. 하루짜리 식단은 그날 포함) */
     if(forDone&&pool.some(function(x){ return x.finishedOn&&(x.finishedOn>e.start||(e.start===e.end&&x.finishedOn===e.start)); })) return;
-    var have=pool.filter(function(x){ return x.status==='arrived'&&x.qty>0&&!(forDone&&isFrozen(x)); });   /* 냉동실 팩은 먹은 팩이 아니에요 */
+    var have=pool.filter(function(x){ return x.status==='arrived'&&x.qty>0&&!x.portion&&!(forDone&&isFrozen(x)); });   /* 냉동실 팩은 먹은 팩이 아니에요 · 소분은 끼니마다 바로 줄여요 */
     if(!have.length) return;
     have.sort(function(a,b){
       if(!!a.opened!==!!b.opened) return a.opened?-1:1;
@@ -1813,6 +1820,10 @@ function slotObj(v){
     at:v.at||null
   };
   if(v.sh==='both'||v.sh==='am'||v.sh==='pm') o.sh=v.sh;   /* 쉬어감으로 메뉴를 다음 끼니로 미룬 줄 */
+  if(v.por&&typeof v.por==='object'){   /* 이 끼니에 쓴 냉동 소분 {재고id: 개수} — 기록을 지우면 되돌려요 */
+    var pr={}; Object.keys(v.por).forEach(function(id){ var n=Math.round(Number(v.por[id])||0); if(n>0&&n<50) pr[id]=n; });
+    if(Object.keys(pr).length) o.por=pr;
+  }
   return o;
 }
 function normLog(v){
@@ -3371,9 +3382,10 @@ function openLogSheet(date){
       });
       var prevHadEaten=logHasEaten(state.logs[date]);
       var prevSlotCount=logSlots(state.logs[date]).length;
+      var prevRaw=normLog(state.logs[date]);
       if(!am&&!pm){
         var had=!!state.logs[date];
-        if(had) delete state.logs[date];
+        if(had){ applyPortionUse(date,prevRaw,null); delete state.logs[date]; }
         save(); closeSheet(); render();
         toast(back?'기록을 지우고 미뤘던 끼니를 한 칸 당겼어요':(had?'이 날 기록을 지웠어요':'저장할 기록이 없어서 그대로 뒀어요'));
         return;
@@ -3381,8 +3393,13 @@ function openLogSheet(date){
       var daySkipped=[am,pm].filter(Boolean).every(function(x){ return x.amount==='skip'; });
       /* 예전 방식(하루 단위로 미룬 날) 표시는 그대로 남겨요 */
       var rec={am:am, pm:pm, shifted:shiftedAlready, at:now};
+      var porUsed=applyPortionUse(date,prevRaw,rec);
       state.logs[date]=rec;
       var notes=[];
+      if(porUsed.length){
+        var pc={}, po=[]; porUsed.forEach(function(t){ var m=t.match(/^(.*)×(\d+)$/); var k=m?m[1]:t, n=m?Number(m[2]):1; if(!(k in pc)) po.push(k); pc[k]=(pc[k]||0)+n; });
+        notes.push('🧊 소분 '+po.map(function(k){ return k+' '+pc[k]+'개'; }).join(', ')+' 썼어요');
+      }
       /* 오전·오후 식단이 다르면 각 식단마다 (실제로 먹인 끼니의 식단만 팩 개봉) */
       var dayEntries=entriesForDate(date), openedAll=[], expAll=false;
       dayEntries.forEach(function(de){
@@ -3414,6 +3431,85 @@ function openLogSheet(date){
 
 /* 연결된 팩이 있는 식단의 '첫 먹인 기록'을 저장하면 그 팩을 기록 날짜로 자동 개봉.
    도착 예정(expected) 팩은 건드리지 않고 안내만 해요. */
+/* ───────── 소분(냉동해 둔 한 끼분)은 끼니마다 바로 꺼내 써요 ─────────
+   개봉·덜어 쓴 양 계산 대신, 먹인 기록을 저장하면 그 끼니 몫만큼 소분 개수를 줄여요
+   (해동해 냉장에 있는 것 먼저 → 없으면 냉동실에서, 끼니 몫과 가까운 g부터).
+   어떤 소분을 몇 개 썼는지 끼니 기록(por)에 남겨서, 기록을 지우거나 쉬어감으로 바꾸면 되돌려요. */
+function portionCandidates(core,brand){
+  return state.stock.filter(function(x){
+    return x.portion&&x.status==='arrived'&&x.qty>0&&coreName(x.name,x.brand)===core&&sameBrand(x.brand,brand);
+  });
+}
+function consumePortionsFor(date,k){
+  var e=entryForSlot(date,k); if(!e) return null;
+  var por={}, any=false;
+  entryCores(e).forEach(function(c){
+    if(!portionCandidates(c.core,c.brand||e.brand).length) return;
+    var need=slotShare(e,c.core,date,k)||0;
+    var guard=0;
+    while(guard++<10){
+      var cands=portionCandidates(c.core,c.brand||e.brand);
+      if(!cands.length) break;
+      if(need<=0&&guard>1) break;
+      cands.sort(function(a,b){
+        if(isFrozen(a)!==isFrozen(b)) return isFrozen(a)?1:-1;     /* 해동해 둔 것 먼저 */
+        var da=Math.abs(a.size-need), db=Math.abs(b.size-need);
+        if(da!==db) return da-db;                                  /* 끼니 몫과 가까운 g */
+        return cmpStr(a.frozenOn||'',b.frozenOn||'');              /* 오래 얼린 것 먼저 */
+      });
+      var x=cands[0];
+      x.qty--; por[x.id]=(por[x.id]||0)+1; any=true;
+      if(!(x.qty>0)) x.finishedOn=date;   /* 냉동/냉장 위치는 그대로 (되돌릴 때 제자리로) */
+      need-=x.size;
+      if(need<=x.size*0.4) break;   /* 남은 몫이 소분 반도 안 되면 그만 */
+    }
+  });
+  return any?por:null;
+}
+function restorePortions(por){
+  if(!por) return;
+  Object.keys(por).forEach(function(id){
+    var x=findStock(id); if(!x) return;
+    x.qty+=por[id];
+  });
+}
+/* 먹인 기록 저장 때: 새로 먹인 끼니는 소분을 쓰고, 지우거나 쉬어감으로 바꾼 끼니는 되돌려요 */
+function applyPortionUse(date,prevLog,newLog){
+  var used=[];
+  ['am','pm'].forEach(function(k){
+    var p=prevLog&&prevLog[k], n=newLog&&newLog[k];
+    var eat=!!(n&&n.amount&&n.amount!=='skip');
+    if(p&&p.por){
+      if(eat){ n.por=p.por; return; }
+      restorePortions(p.por); return;
+    }
+    if(p) return;              /* 예전에 저장된 끼니(이 기능 전)는 건드리지 않아요 */
+    if(!eat) return;
+    var por=consumePortionsFor(date,k);
+    if(por){ n.por=por; Object.keys(por).forEach(function(id){ var x=findStock(id); if(x) used.push(x.name+' '+x.size+'g×'+por[id]); }); }
+  });
+  return used;
+}
+/* 이 버전 전에 '개봉'으로 쓰던 소분: 개봉일부터 먹인 끼니만큼 개수를 줄이고 개봉 표시는 지워요 (한 번만) */
+function migrateOpenedPortions(){
+  var changed=[];
+  state.stock.forEach(function(x){
+    if(!x.portion||!x.opened) return;
+    var from=x.opened, core=coreName(x.name,x.brand);
+    x.opened=''; delete x.autoOpened;
+    for(var d=from; d<=todayISO(); d=addDays(d,1)){
+      var lg=state.logs[d]; if(!lg) continue;
+      ['am','pm'].forEach(function(k){
+        var sl=lg[k]; if(!sl||!sl.amount||sl.amount==='skip'||sl.por) return;
+        var e=entryForSlot(d,k); if(!e) return;
+        if(!entryCores(e).some(function(c){ return c.core===core; })) return;
+        var por=consumePortionsFor(d,k);
+        if(por){ sl.por=por; changed.push(mdShort(d)+' '+slotLabel(k)); }
+      });
+    }
+  });
+  return changed;
+}
 /* 먹인 기록은 있는데 그때 팩이 아직 '도착 예정'이라 개봉 표시를 못 한 식단을 이어 줘요.
    (도착 처리할 때 + 앱 시작 때) 최근 7일 안에 걸친 식단만, 그 재료로 개봉 중인 팩이 없을 때만 */
 function repairMissedOpens(){
@@ -5999,8 +6095,11 @@ render();
 initCloud();
 (function(){
   var a=mergeSamePortions();                 /* 예전에 따로 생긴 같은 소분 줄 합치기 */
+  var c=migrateOpenedPortions();            /* 예전에 개봉으로 쓰던 소분 → 끼니마다 줄이는 방식으로 */
   var b=repairMissedOpens();                 /* 먹었는데 개봉 표시가 안 된 팩 이어 주기 */
-  if(a||b.length){ save(); render(); }       /* (가족 공유 정보를 읽은 뒤에 저장) */
+  if(c.length) b=b.concat([]);
+  if(a||b.length||c.length){ save(); render(); }   /* (가족 공유 정보를 읽은 뒤에 저장) */
+  if(c.length) setTimeout(function(){ toast('🧊 소분은 이제 먹인 끼니마다 개수가 줄어요 ('+c.join(', ')+' 반영)'); },1800);
   if(b.length) setTimeout(function(){ toast('🌱 먹인 기록이 있어 '+b.join(', ')+' 개봉으로 표시했어요'); },400);
 })();
 if(bootCorrupt) toast('저장 데이터가 깨져 있어 원문을 따로 보관했어요. 설정에서 백업을 확인해 주세요');
