@@ -716,7 +716,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.22-2';
+var APP_VERSION='2026.12.23';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -751,6 +751,7 @@ function diffDays(a,b){ return Math.round((parseISO(b)-parseISO(a))/86400000); }
 function mdShort(s){ var d=parseISO(s); return (d.getMonth()+1)+'/'+d.getDate(); }
 /* 같은 달이면 11/22~24 처럼 짧게 */
 function rangeShort(a,b){
+  if(a===b) return mdShort(a);   /* 하루짜리는 12/25만 */
   var da=parseISO(a), db=parseISO(b);
   if(!isNaN(da.getTime())&&!isNaN(db.getTime())&&da.getFullYear()===db.getFullYear()&&da.getMonth()===db.getMonth())
     return mdShort(a)+'~'+db.getDate();
@@ -2377,9 +2378,10 @@ function frozenCardsHTML(list){
   return out;
 }
 function stockLinkBadges(s){
-  var out=[];
+  var out=[], t=todayISO();
   state.entries.forEach(function(e){
     if(packIdsOf(e).indexOf(s.id)<0) return;
+    if(e.end<t) return;   /* 끝난 식단 연결은 안 보여요 (오늘·앞으로 먹을 식단만) */
     out.push('<button type="button" class="linkbadge" data-act="plan-link" data-date="'+e.start+'">🔗 '+rangeShort(e.start,e.end)+' '+esc(e.short||e.menu)+'</button>');
   });
   return out.length?'<div class="item-links">'+out.join('')+'</div>':'';
@@ -2393,7 +2395,7 @@ function itemHTML(s){
     else sub='도착 예정';
   } else {
     if(s.portion){
-      sub=(isFrozen(s)?'🧊 ':'')+(s.frozenOn?mdShort(s.frozenOn)+' ':'')+'소분 냉동'+(isFrozen(s)&&s.frozenOn?' · '+(diffDays(s.frozenOn,t)+1)+'일째':' · 해동함 · 냉장 '+(s.shelfLife||1)+'일');
+      sub=(isFrozen(s)?'🧊 '+(s.frozenOn?mdShort(s.frozenOn)+' ':'')+'소분 냉동'+(s.frozenOn?' · '+(diffDays(s.frozenOn,t)+1)+'일째':''):'해동한 소분 · 먹인 기록 저장하면 하나씩 줄어요');
     } else sub='도착 '+mdShort(s.arrived||t)+(isFrozen(s)?' · 🧊 냉동'+(s.frozenOn?' '+mdShort(s.frozenOn)+'부터':' 보관'):' · 냉장 '+(s.shelfLife||3)+'일');
     if(s.opened) sub+=' · 개봉 '+mdShort(s.opened);
   }
@@ -2417,6 +2419,8 @@ function itemHTML(s){
     tools+='<button class="mini" data-act="stock-unopen" data-id="'+s.id+'">개봉 취소</button>';
   } else if(s.qty>0&&isFrozen(s)){
     tools+='<button class="mini mini-primary" data-act="stock-thaw" data-id="'+s.id+'">1개 냉장 해동</button>';
+  } else if(s.qty>0&&s.portion){
+    /* 해동한 소분: 먹인 기록을 저장하면 저절로 줄어서 개봉일 기록이 필요 없어요 */
   } else if(s.qty>0){
     tools+='<button class="mini mini-primary" data-act="stock-open" data-id="'+s.id+'">개봉일 기록</button>';
   } else {
