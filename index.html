@@ -716,7 +716,7 @@ var KEY='yebin-iyuk-planner-v1';
 var UNDO_KEY=KEY+'-undo';
 var CORRUPT_KEY=KEY+'-corrupt';
 var BACKUP_KEY=KEY+'-backup';      /* 이 기기에서 마지막으로 백업한 때 · 알림 미루기 (기기별) */
-var APP_VERSION='2026.12.23';
+var APP_VERSION='2026.12.24';
 var BACKUP_EVERY=30;               /* 며칠마다 백업을 권할지 */
 var bootCorrupt=false;
 var sheetScrollY=0;
@@ -1542,14 +1542,16 @@ function linkLikePack(x,dest){
   });
   if(ch) rebuildRuns();
 }
-/* 같은 날 얼린 같은 소분(이름·브랜드·g)은 한 줄로 합쳐요: 25g 소분 5개 + 5개 → 10개 */
+/* 같은 날 얼린 같은 소분(이름·브랜드·g)은 한 줄로 합쳐요: 25g 소분 5개 + 5개 → 10개
+   냉동실 것끼리, 해동해 냉장에 있는 것끼리 따로 합쳐요 */
 function mergeSamePortions(){
   var keep={}, drop={}, ch=false;
   state.stock.forEach(function(x){
-    if(!(isFrozen(x)&&x.portion)) return;
-    var k=[x.name,x.brand||'',x.size,x.frozenOn||''].join('|');
+    if(!x.portion||x.status!=='arrived'||x.opened) return;
+    var k=[isFrozen(x)?'F':'R',x.name,x.brand||'',x.size,x.frozenOn||''].join('|');
     var f=keep[k];
     if(!f){ keep[k]=x; return; }
+    if(!(f.qty>0)&&x.qty>0){ /* 개수가 남은 줄을 남겨요 */ keep[k]=x; var t=f; f=x; x=t; }
     f.qty+=x.qty; if(x.discarded) f.discarded=(f.discarded||0)+x.discarded;
     drop[x.id]=f.id; ch=true;
   });
@@ -4925,6 +4927,7 @@ function movePackAct(id,toFreezer){
   var s=findStock(id); if(!s) return;
   var r=movePack(s,toFreezer);
   if(!r){ toast('옮길 수 있는 팩이 없어요'); return; }
+  if(r.portion){ var rid=r.id; mergeSamePortions(); r=findStock(rid)||state.stock.filter(function(o){ return o.portion&&o.name===r.name&&o.size===r.size&&!isFrozen(o)===!toFreezer&&o.qty>0; })[0]||r; }
   if(!toFreezer&&r.portion){ r.shelfLife=1; r.arrived=todayISO(); }   /* 해동한 소분은 그날 먹는 걸로 */
   save(); render(); toast(toFreezer?'🧊 한 팩을 냉동실로 옮겼어요':(r.portion?'소분 1개를 냉장 해동으로 옮겼어요':'한 팩을 냉장고로 옮겼어요'));
 }
